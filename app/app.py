@@ -1,6 +1,13 @@
 import streamlit as st
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 import torch
+import torch.nn.functional as F
+
+# Nötr/kararsız yorumlardaki güven oranını yumuşatmak için sıcaklık katsayısı
+TEMPERATURE = 4.5
+
+# Bu değerin altındaki güven oranlarında ikinci aşama uyarı gösterilir
+GUVEN_ESIGI = 85.0
 
 # Sayfa yapılandırması
 st.set_page_config(
@@ -12,7 +19,7 @@ st.set_page_config(
 # Eğittiğimiz BERT modelini ve tokenizer'ı önbelleğe alarak yüklüyoruz
 @st.cache_resource
 def model_ve_tokenizer_yukle():
-    model_path = "./watsons_bert_model"
+    model_path ="./watsons_bert_model_v2"
     tokenizer = AutoTokenizer.from_pretrained(model_path)
     model = AutoModelForSequenceClassification.from_pretrained(model_path)
     model.eval()
@@ -47,18 +54,28 @@ if st.button("BERT ile Duygu Analizini Çalıştır 🚀", type="primary"):
             with torch.no_grad():
                 outputs = model(**inputs)
                 logits = outputs.logits
+                scaled_logits = logits / TEMPERATURE
                 
             # 3. Olasılık ve skor hesaplama
-            probabilities = torch.nn.functional.softmax(logits, dim=-1)
+            probabilities = F.softmax(scaled_logits, dim=-1)
             tahmin_idx = torch.argmax(probabilities, dim=-1).item()
             guven_skoru = probabilities[0][tahmin_idx].item()
             
-            duygu_sonucu = "Olumlu" if tahmin_idx == 1 else "Olumsuz"
-            
-        # 4. Sonucu şık bir şekilde ekrana yazdırma
+        # 4. Sonucu şık bir şekilde ekrana yazdırma (İki Aşamalı Sunum)
+        guven_yuzde = round(guven_skoru * 100, 2)
         st.markdown("### 📊 Analiz Sonucu:")
         
+        # 1. Aşama: Ana duygu sınıfı ve kalibre edilmiş güven oranı
         if tahmin_idx == 1:
-            st.success(f"**Sonuç: OLUMLU 😊** (Model Güven Oranı: %{round(guven_skoru * 100, 2)})")
+            st.success(f"**Ana Sınıf: OLUMLU 😊** (Model Güven Oranı: %{guven_yuzde})")
         else:
-            st.error(f"**Sonuç: OLUMSUZ 😞** (Model Güven Oranı: %{round(guven_skoru * 100, 2)})")
+            st.error(f"**Ana Sınıf: OLUMSUZ 😞** (Model Güven Oranı: %{guven_yuzde})")
+            
+        # 2. Aşama: Güven eşiğine göre karar netliği bilgisi
+        if guven_yuzde < GUVEN_ESIGI:
+            st.warning(
+                f"⚖️ **Karar Netliği (Eşik: %{GUVEN_ESIGI} altı):** Güven oranı sınırın altında kaldı. "
+                "Yorum nötr/karışık ifadeler veya cümle sırası/tekrar hassasiyeti taşıyor olabilir."
+            )
+        else:
+            st.info(f"✅ **Karar Netliği (Eşik: %{GUVEN_ESIGI} ve üzeri):** Model bu sınıf için belirgin bir güven oluşturdu.")
