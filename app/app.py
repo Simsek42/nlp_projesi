@@ -1,81 +1,119 @@
+import re
+from pathlib import Path
+
+import numpy as np
 import streamlit as st
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
 import torch
-import torch.nn.functional as F
+from scipy.special import softmax
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-# Nötr/kararsız yorumlardaki güven oranını yumuşatmak için sıcaklık katsayısı
+BASE_DIR = Path(__file__).resolve().parent.parent
+MODEL_YOLU = BASE_DIR / "models" / "watsons_bert_model_v2"
 TEMPERATURE = 4.5
-
-# Bu değerin altındaki güven oranlarında ikinci aşama uyarı gösterilir
 GUVEN_ESIGI = 85.0
+ETIKET_MAP = {0: "OLUMSUZ", 1: "OLUMLU"}
 
-# Sayfa yapılandırması
-st.set_page_config(
-    page_title="Watsons BERT Duygu Analizi",
-    page_icon="🛍️",
-    layout="centered"
-)
 
-# Eğittiğimiz BERT modelini ve tokenizer'ı önbelleğe alarak yüklüyoruz
+def tekrar_temizle(metin: str) -> tuple[str, bool]:
+    """Ardışık tekrarlanan tam metni veya cümleleri sadeleştirir."""
+    temiz = re.sub(r"\s+", " ", metin).strip()
+    if not temiz:
+        return "", False
+
+    tekrar_var_mi = False
+
+    # 1. Metnin tamamı ard arda tekrar ediyorsa (örn: "A B A B")
+    yarim = len(temiz) // 2
+    for offset in range(-15, 16):
+        idx = yarim + offset
+        if 0 < idx < len(temiz):
+            parca1 = temiz[:idx].strip()
+            parca2 = temiz[idx:].strip()
+            if parca1 and parca1.lower() == parca2.lower():
+                temiz = parca1
+                tekrar_var_mi = True
+                break
+
+    # 2. Cümleler bazında ardışık tekrarları temizle
+    cumleler = [c.strip() for c in re.split(r"(?<=[.!?])\s+", temiz) if c.strip()]
+    if len(cumleler) > 1:
+        tekil_cumleler = []
+        for c in cumleler:
+            if tekil_cumleler and tekil_cumleler[-1].lower() == c.lower():
+                tekrar_var_mi = True
+                continue
+            tekil_cumleler.append(c)
+        temiz = " ".join(tekil_cumleler)
+
+    return temiz, tekrar_var_mi
+
+
 @st.cache_resource
-def model_ve_tokenizer_yukle():
-    model_path ="./watsons_bert_model_v2"
-    tokenizer = AutoTokenizer.from_pretrained(model_path)
-    model = AutoModelForSequenceClassification.from_pretrained(model_path)
+def model_yukle():
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_YOLU)
+    model = AutoModelForSequenceClassification.from_pretrained(MODEL_YOLU).to(device)
     model.eval()
-    return model, tokenizer
+    return tokenizer, model, device
 
-with st.spinner("Yapay zeka modeli yükleniyor, lütfen bekleyin..."):
-    model, tokenizer = model_ve_tokenizer_yukle()
 
-# Arayüz Tasarımı
-st.title("🛍️ Watsons E-Ticaret Yorumları BERT Duygu Analizi")
-st.write("Bu uygulama, fine-tune edilmiş **Türkçe BERT** modeli kullanarak Watsons ürün yorumlarının duygu durumunu **%98 doğrulukla** analiz eder.")
+def duygu_analiz_et(metin: str, tokenizer, model, device: str):
+    temiz_metin, tekrar_var_mi = tekrar_temizle(metin)
+    if not temiz_metin:
+        return None
 
-st.markdown("---")
+    enc = tokenizer(
+        temiz_metin,
+        padding=True,
+        truncation=True,
+        max_length=128,
+        return_tensors="pt",
+    ).to(device)
 
-# Kullanıcıdan metin alma kutusu
-yorum_input = st.text_area(
-    "💬 Analiz edilmesini istediğiniz Watsons ürün yorumunu yazın:",
-    placeholder="Örn: Kargo inanılmaz hızlıydı ve ürünün paketlenmesi harikaydı, bayıldım!",
-    height=130
-)
+    with torch.no_grad():
+        logits = model(**enc).logits.cpu().numpy()[0]
 
-# Analiz Butonu
-if st.button("BERT ile Duygu Analizini Çalıştır 🚀", type="primary"):
-    if not yorum_input.strip():
-        st.warning("⚠️ Lütfen boş bir yorum girmeyin!")
+    probs = softmax(logits / TEMPERATURE, axis=-1)
+    baskin_idx = int(np.argmax(probs))
+    baskin_sinif = ETIKET_MAP[baskin_idx]
+    guven_pct = float(probs[baskin_idx] * 100.0)
+    kararsiz_mi = guven_pct < GUVEN_ESIGI
+
+    return {
+        "temiz_metin": temiz_metin,
+        "tekrar_var_mi": tekrar_var_mi,
+        "baskin_sinif": baskin_sinif,
+        "guven_pct": guven_pct,
+        "kararsiz_mi": kararsiz_mi,
+        "olumsuz_pct": float(probs[0] * 100.0),
+        "olumlu_pct": float(probs[1] * 100.0),
+    }
+
+
+def sonuc_goster(sonuc: dict):
+    st.subheader("📊 Analiz Sonucu")
+
+    if sonuc["tekrar_var_mi"]:
+        st.info(
+            f"Ardışık tekrar algılandı ve sadeleştirildi. Analiz edilen metin: *\"{sonuc['temiz_metin']}\"* "
+            "(Aynı ifadeyi tekrarlamak yerine tek bir kez yazman en sağlıklı sonucu verir.)"
+        )
+
+    if sonuc["kararsiz_mi"]:
+        st.warning(
+            f"**Karar: KARARSIZ / DÜŞÜK GÜVEN** — En yüksek güven **%{sonuc['guven_pct']:.2f}** "
+            f"(Eşik: **%{GUVEN_ESIGI:.1f}**). Baskın eğilim: **{sonuc['baskin_sinif']}**"
+        )
+        st.caption(
+            "Yorum hem olumlu hem olumsuz ifadeler barındırıyor, nötr/karışık bir ton taşıyor "
+            "veya cümle sıralamasına göre sınırda kalıyor olabilir."
+        )
     else:
-        with st.spinner("Yapay zeka yorumu inceliyor..."):
-            # 1. Tokenize etme
-            inputs = tokenizer(yorum_input, return_tensors="pt", truncation=True, padding=True, max_length=128)
-            
-            # 2. Model tahmini
-            with torch.no_grad():
-                outputs = model(**inputs)
-                logits = outputs.logits
-                scaled_logits = logits / TEMPERATURE
-                
-            # 3. Olasılık ve skor hesaplama
-            probabilities = F.softmax(scaled_logits, dim=-1)
-            tahmin_idx = torch.argmax(probabilities, dim=-1).item()
-            guven_skoru = probabilities[0][tahmin_idx].item()
-            
-        # 4. Sonucu şık bir şekilde ekrana yazdırma (İki Aşamalı Sunum)
-        guven_yuzde = round(guven_skoru * 100, 2)
-        st.markdown("### 📊 Analiz Sonucu:")
-        
-        # 1. Aşama: Ana duygu sınıfı ve kalibre edilmiş güven oranı
-        if tahmin_idx == 1:
-            st.success(f"**Ana Sınıf: OLUMLU 😊** (Model Güven Oranı: %{guven_yuzde})")
+        if sonuc["baskin_sinif"] == "OLUMLU":
+            st.success(f"**Ana Sınıf: OLUMLU 😊** (Model Güven Oranı: **%{sonuc['guven_pct']:.2f}**)")
         else:
-            st.error(f"**Ana Sınıf: OLUMSUZ 😞** (Model Güven Oranı: %{guven_yuzde})")
-            
-        # 2. Aşama: Güven eşiğine göre karar netliği bilgisi
-        if guven_yuzde < GUVEN_ESIGI:
-            st.warning(
-                f"⚖️ **Karar Netliği (Eşik: %{GUVEN_ESIGI} altı):** Güven oranı sınırın altında kaldı. "
-                "Yorum nötr/karışık ifadeler veya cümle sırası/tekrar hassasiyeti taşıyor olabilir."
-            )
-        else:
-            st.info(f"✅ **Karar Netliği (Eşik: %{GUVEN_ESIGI} ve üzeri):** Model bu sınıf için belirgin bir güven oluşturdu.")
+            st.error(f"**Ana Sınıf: OLUMSUZ 🙁** (Model Güven Oranı: **%{sonuc['guven_pct']:.2f}**)")
+
+    col1, col2 = st.columns(2)
+    col1.metric("Olumsuz Olasılığı", f"%{sonuc['olumsuz_pct']:.2f}")
+    col2.metric("Olumlu Olasılığı", f"%{sonuc['olumlu_pct']:.2f}")
