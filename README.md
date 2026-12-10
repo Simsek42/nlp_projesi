@@ -25,3 +25,28 @@ Depoyu yerel makinenize klonlayın:
 ```bash
 git clone [https://github.com/Simsek42/nlp_projesi.git](https://github.com/Simsek42/nlp_projesi.git)
 cd nlp_projesi
+## Klasör Yapısı
+
+```text
+nlp_yorum_projesi/
+├── app/
+│   ├── app.py
+│   ├── main.py
+│   └── main2.py
+├── data/
+│   ├── raw/                  # Ham veri dosyaları
+│   ├── interim/              # Ön işleme ve temizleme ara CSV dosyaları
+│   └── processed/            # Eğitim/test bölünmeleri (train_v2.csv, test_v2.csv, edge_case_tests.csv)
+├── models/
+│   ├── watsons_bert_model/   # Önceki model klasörü
+│   ├── watsons_bert_model_v2/# Güncel fine-tune edilmiş BERT modeli
+│   ├── tfidf_vectorizer.pkl
+│   └── watsons_duygu_modeli.pkl
+├── outputs/
+│   ├── checkpoints_v2/       # v2 eğitim kontrol noktaları
+│   └── watsons-bert-results/ # Önceki eğitim çıktıları ve kontrol noktaları
+├── preprocessing/            # Metin temizleme, normalizasyon ve ön işleme scriptleri
+├── scripts/                  # Eğitim, değerlendirme, uç durum ve XAI test scriptleri
+├── Dockerfile
+├── requirements.txt
+└── README.md
